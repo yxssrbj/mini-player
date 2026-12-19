@@ -1,0 +1,4 @@
+Mini Player.app/
+.DS_Store
+# Your own Spotify app Client ID (see README)
+spotify-client-id
