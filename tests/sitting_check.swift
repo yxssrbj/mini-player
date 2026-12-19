@@ -1,73 +1,23 @@
 import Foundation
 
 func checkSitting() {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sitting-check-\(UUID())")
-    let file = dir.appendingPathComponent("state")
-    try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    let s = Sitting()
+    var c = SitClock(limit: 3, repeatEvery: 2, away: 300)
 
-    s.refresh(from: file)
-    assert(s.minutes == nil)                                     // no agent, no file
+    assert(!c.tick(idle: 5, media: false) && c.sat == 1)          // at the Mac
+    assert(!c.tick(idle: 120, media: false) && c.sat == 2)        // a reading pause still counts
+    assert(c.tick(idle: 0, media: false) && c.sat == 3)           // limit reached: nudge
+    assert(!c.tick(idle: 0, media: false))                        // no repeat yet
+    assert(c.tick(idle: 0, media: false) && c.notified == 5)      // repeats every 2 minutes
 
-    func write(_ text: String, age: TimeInterval = 0) {
-        try! Data(text.utf8).write(to: file)
-        try! FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-age)], ofItemAtPath: file.path)
-    }
+    assert(!c.tick(idle: 600, media: true) && c.sat == 6)         // watching a video isn't a break
+    assert(!c.tick(idle: 300, media: false) && c.sat == 0 && c.notified == 0)  // walked away: reset
 
-    write("15 0 45\n")
-    s.refresh(from: file)
-    assert(s.minutes == 15 && s.limit == 45)
-    assert(abs(s.fraction - 1.0 / 3) < 0.001 && !s.overdue)
+    for _ in 0..<2 { _ = c.tick(idle: 0, media: false) }
+    c.reset()                                                     // "I stood up" button
+    assert(c.sat == 0 && c.notified == 0)
+    assert(!c.tick(idle: 0, media: false) && c.sat == 1)
 
-    write("50 45 45\n")
-    s.refresh(from: file)
-    assert(s.minutes == 50 && s.overdue && s.fraction == 1)       // bar never overfills
-
-    write("20 0 30\n")
-    s.refresh(from: file)
-    assert(s.limit == 30)                                        // retuned script, no rebuild
-
-    write("10 0\n")                                              // state written before the limit field existed
-    s.refresh(from: file)
-    assert(s.minutes == 10 && s.limit == 30)
-
-    write("15 0 45\n", age: 600)                                 // agent unloaded or Mac slept
-    s.refresh(from: file)
-    assert(s.minutes == nil)
-
-    write("corrupt")
-    s.refresh(from: file)
-    assert(s.minutes == nil)
-
-    try? FileManager.default.removeItem(at: dir)
+    let saved = try! JSONDecoder().decode(SitClock.self, from: JSONEncoder().encode(c))
+    assert(saved == c)                                            // survives a relaunch
     print("sitting: all checks passed")
-}
-
-func checkSittingReset() {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sitting-reset-\(UUID())")
-    let state = dir.appendingPathComponent("state")
-    let log = dir.appendingPathComponent("breaks.log")
-    try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    let s = Sitting()
-
-    s.refresh(from: state)
-    s.reset(state: state, log: log)
-    assert(!FileManager.default.fileExists(atPath: log.path))      // no agent: nothing to reset, nothing logged
-
-    try! Data("30 0 45\n".utf8).write(to: state)
-    s.refresh(from: state)
-    s.reset(state: state, log: log)
-    assert(s.minutes == 0 && !s.overdue)
-    assert(try! String(contentsOf: state, encoding: .utf8) == "0 0 45\n")   // agent resumes from zero
-    let first = try! String(contentsOf: log, encoding: .utf8)
-    assert(first.hasSuffix("stood after 30m sitting\n") && first.count > 25)
-
-    try! Data("12 0 45\n".utf8).write(to: state)
-    s.refresh(from: state)
-    s.reset(state: state, log: log)
-    let both = try! String(contentsOf: log, encoding: .utf8)
-    assert(both.split(separator: "\n").count == 2)                 // appends, never clobbers history
-
-    try? FileManager.default.removeItem(at: dir)
-    print("sitting reset: all checks passed")
 }

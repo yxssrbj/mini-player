@@ -72,7 +72,6 @@ let amber = Color(red: 1, green: 0.62, blue: 0.1)
 struct PomodoroView: View {
     @ObservedObject var timer: Pomodoro
     @State private var showStats = false
-    @State private var learning = LearningProgress.load()
 
     var body: some View {
         Group {
@@ -85,9 +84,7 @@ struct PomodoroView: View {
                             .scaleEffect(0.75).frame(width: 28, height: 28)
                     }
                     Heatmap(log: timer.log)
-                    if let learning { LearningRow(p: learning) }
                 }
-                .onAppear { learning = LearningProgress.load() } // pick up the latest logged session
                 .transition(.opacity)
             } else {
                 controls.transition(.opacity)
@@ -132,40 +129,6 @@ struct PomodoroView: View {
         }
         .animation(spring, value: timer.phase)
         .animation(spring, value: timer.running)
-    }
-}
-
-/// One line of learning progress under the heatmap; the arrow opens the full tracker.
-struct LearningRow: View {
-    let p: LearningProgress
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 8) {
-                Text(p.project).font(.system(size: 11, weight: .semibold))
-                Capsule().fill(.white.opacity(0.08))
-                    .overlay(alignment: .leading) {
-                        GeometryReader { g in Capsule().fill(amber).frame(width: g.size.width * p.fraction) }
-                    }
-                    .frame(width: 120, height: 5)
-                Text("\(p.done)/\(p.total) · \(p.hours.formatted(.number.precision(.fractionLength(0...1)))) h")
-                    .font(.system(size: 10, weight: .medium).monospacedDigit()).foregroundStyle(.white.opacity(0.6))
-                Spacer()
-                if let link = p.link {
-                    Button { NSWorkspace.shared.open(link) } label: {
-                        Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(amber)
-                    }
-                    .buttonStyle(Squish()).help("Open learning tracker")
-                }
-            }
-            if let next = p.next {
-                Text("Next: \(next)").font(.system(size: 10)).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
-            }
-            if let goal = p.goal {
-                Text("Goal: \(goal)").font(.system(size: 10)).foregroundStyle(.white.opacity(0.45)).lineLimit(2)
-            }
-        }
-        .padding(.top, 4)
     }
 }
 

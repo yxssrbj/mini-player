@@ -1,58 +1,106 @@
-import Foundation
-import Combine
+import AppKit
+import IOKit.pwr_mgt
+import UserNotifications
 
-/// Sitting time from a separate walk-reminder background agent (not part of this repo); without it nothing shows.
-/// The agent does the counting and the nudging; the island only reads its state file.
+// Sitting tracker: counts the minutes you've been at the Mac and nudges you to move at the limit.
+// Walking away (5 minutes with no keyboard or mouse input, and no video keeping the screen awake) counts as the break.
+// No permissions needed: macOS tells any app how long it's been since the last input.
+
+/// The counting rules, ticked once a minute. Kept free of timers and system calls so they're easy to test.
+struct SitClock: Codable, Equatable {
+    var sat = 0              // active minutes in a row
+    var notified = 0         // minute of the last nudge; 0 = not nudged yet
+    var limit = 45           // minutes before the first nudge
+    var repeatEvery = 10     // minutes between repeat nudges
+    var away: Double = 300   // seconds without input that count as a break
+
+    /// One minute passed. `idle`: seconds since your last input. `media`: a video is keeping the screen awake
+    /// (you're watching, not away). Returns true when it's time to nudge you.
+    mutating func tick(idle: Double, media: Bool) -> Bool {
+        if idle >= away && !media { reset(); return false }
+        sat += 1   // anything short of a real absence counts, including pauses while reading
+        if sat >= limit && (notified == 0 || sat - notified >= repeatEvery) {
+            notified = sat
+            return true
+        }
+        return false
+    }
+
+    mutating func reset() { sat = 0; notified = 0 }
+}
+
+@MainActor
 final class Sitting: ObservableObject {
-    /// Active minutes at the laptop. nil when the agent isn't running, so the island shows nothing.
-    @Published var minutes: Int?
-    /// The agent's own nudge threshold, read from the file so retuning the script needs no rebuild.
-    @Published var limit = 45
+    @Published private(set) var clock: SitClock
+    private var lastTick: Date
+    private let presenter = BannerPresenter()
+
+    var minutes: Int? { clock.sat }
+    var limit: Int { clock.limit }
+    var overdue: Bool { clock.sat >= clock.limit }
+    var fraction: Double { clock.limit > 0 ? min(1, Double(clock.sat) / Double(clock.limit)) : 0 }
 
     init() {
-        refresh()
+        let d = UserDefaults.standard
+        clock = d.data(forKey: "sitClock").flatMap { try? JSONDecoder().decode(SitClock.self, from: $0) } ?? SitClock()
+        lastTick = d.object(forKey: "sitTickAt") as? Date ?? Date()
+        // Off for longer than a break (island quit, Mac asleep or shut down): start fresh.
+        if Date().timeIntervalSince(lastTick) >= clock.away { clock.reset() }
+        lastTick = Date()
+        UNUserNotificationCenter.current().delegate = presenter
         Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
+            Task { @MainActor in self?.tick() }
         }
     }
 
-    var overdue: Bool { (minutes ?? 0) >= limit }
-    var fraction: Double { limit > 0 ? min(1, Double(minutes ?? 0) / Double(limit)) : 0 }
-
-    static var url: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("WalkReminder/state")
+    private func tick() {
+        // Timers don't run while the Mac sleeps; a long gap since the last tick was a break.
+        if Date().timeIntervalSince(lastTick) >= clock.away { clock.reset() }
+        lastTick = Date()
+        if clock.tick(idle: Self.idleSeconds(), media: Self.videoPlaying()) { nudge() }
+        save()
     }
 
-    static var logURL: URL { url.deletingLastPathComponent().appendingPathComponent("breaks.log") }
+    /// You stood up and moved without leaving the Mac (it can't tell): count it as a break.
+    func reset() {
+        clock.reset()
+        save()
+    }
 
-    /// You stood up and moved without leaving the laptop, so the agent can't see it: count it as a break.
-    /// The agent picks the zero up on its next tick and carries on from there.
-    func reset(state: URL = url, log: URL = logURL) {
-        guard let m = minutes else { return }
-        try? FileManager.default.createDirectory(at: state.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? Data("0 0 \(limit)\n".utf8).write(to: state, options: .atomic)
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd HH:mm"
-        let line = "\(f.string(from: Date())) stood after \(m)m sitting\n"
-        if let h = try? FileHandle(forWritingTo: log) {
-            h.seekToEndOfFile()
-            h.write(Data(line.utf8))
-            try? h.close()
-        } else {
-            try? Data(line.utf8).write(to: log)   // first break logged
+    private func save() {
+        UserDefaults.standard.set(try? JSONEncoder().encode(clock), forKey: "sitClock")
+        UserDefaults.standard.set(lastTick, forKey: "sitTickAt")
+    }
+
+    private func nudge() {
+        let minutes = clock.sat
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { ok, _ in
+            guard ok else { return }
+            let c = UNMutableNotificationContent()
+            c.title = "Time to move"
+            c.body = "You've been sitting \(minutes) minutes. Go walk for 5."
+            c.sound = .default
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "sitting", content: c, trigger: nil))
         }
-        minutes = 0
     }
 
-    /// State older than 3 minutes means the agent is unloaded or the Mac slept: show nothing
-    /// rather than a frozen count that looks live.
-    func refresh(from url: URL = url) {
-        guard let changed = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date,
-              Date().timeIntervalSince(changed) < 180,
-              let text = try? String(contentsOf: url, encoding: .utf8) else { minutes = nil; return }
-        let fields = text.split(whereSeparator: { $0.isWhitespace })
-        minutes = fields.first.flatMap { Int($0) }
-        if fields.count > 2, let l = Int(fields[2]), l > 0 { limit = l }
+    private static func idleSeconds() -> Double {
+        CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+    }
+
+    /// True while something (usually a video) is keeping the display awake.
+    private static func videoPlaying() -> Bool {
+        var status: Unmanaged<CFDictionary>?
+        guard IOPMCopyAssertionsStatus(&status) == kIOReturnSuccess,
+              let d = status?.takeRetainedValue() as? [String: Int] else { return false }
+        return (d["PreventUserIdleDisplaySleep"] ?? 0) > 0
+    }
+}
+
+/// Shows the nudge as a banner even though the island counts as the app in use.
+private final class BannerPresenter: NSObject, UNUserNotificationCenterDelegate {
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
+        done([.banner, .sound])
     }
 }

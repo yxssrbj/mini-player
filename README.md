@@ -9,6 +9,7 @@ A notch "island" for macOS. It sits in the MacBook notch, stays out of the way, 
 - **Calendar:** the day's events and reminders, a month grid, and quick add for events and reminders into the calendar or list you choose.
 - **Notes:** browse your Apple Notes folders. Plain notes can be edited in the island. Formatted notes (headings, lists, pictures) are shown read-only.
 - **Teleprompter:** a script that scrolls right under the camera. The island is hidden from screen sharing and recordings.
+- **Sitting tracker:** counts the minutes you've been at the Mac and nudges you to move after 45. Walking away for 5 minutes resets it; so does clicking the walking figure in the notch when you stood up nearby.
 - **Messages:** recent iMessage chats with contact names and photos. You can quote-reply to a message and send or paste images.
 
 ## Requirements
@@ -51,6 +52,7 @@ macOS asks for each of these the first time the feature that needs it is used:
 | Full Disk Access | Reading `~/Library/Messages/chat.db` (read-only) for the Messages tab |
 | Contacts | Names and photos in Messages |
 | Calendars, Reminders | The Calendar tab |
+| Notifications | The sitting tracker's "time to move" nudge |
 
 Everything stays on your Mac. The only network calls are:
 

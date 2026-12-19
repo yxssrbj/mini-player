@@ -35,6 +35,4 @@ try? FileManager.default.removeItem(at: dir)
 print("sessionlog: all checks passed")
 checkLRC()
 
-checkLearning()
 checkSitting()
-checkSittingReset()
